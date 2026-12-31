@@ -126,6 +126,41 @@ template <> struct Weights<Q4_K> {
     }
 };
 
+// A block is 176 bytes (11 x 16), so it stays 16-byte aligned when the tensor is 16-byte aligned.
+// Same layout as Q4_K plus 32 bytes of high bits at offset 16 (bit r of qh[l] is bit 4 of run r, weight l).
+template <> struct Weights<Q5_K> {
+    uint4 q, qh;
+    __half2 d[2], m[2];
+    uint32_t r0;
+    __device__ __forceinline__ void load(const uint8_t *row, uint32_t c, uint32_t t) {
+        const uint8_t *b = row + (size_t)(c / 2) * 176;
+        const uint32_t half = c & 1, j = 2 * (t / 2);
+        r0 = 4 * half + j;
+        const uint4 h = load_u4(b);
+        qh = load_u4(b + 16 + 16 * (t & 1));
+        q = load_u4(b + 48 + 64 * half + 16 * t);
+        const uint32_t ls = half ? (h.w & 0x0F0F0F0Fu) | (h.y >> 2 & 0x30303030u) : h.y & 0x3F3F3F3Fu;
+        const uint32_t lm = half ? (h.w >> 4 & 0x0F0F0F0Fu) | (h.z >> 2 & 0x30303030u) : h.z & 0x3F3F3F3Fu;
+        const float ds = half_bits(h.x & 0xFFFFu), dm = -half_bits(h.x >> 16);
+#pragma unroll
+        for (uint32_t i = 0; i < 2; i++) {
+            d[i] = twice(ds * (float)(ls >> (8 * (j + i)) & 255u));
+            m[i] = twice(dm * (float)(lm >> (8 * (j + i)) & 255u));
+        }
+    }
+    static __device__ __forceinline__ uint32_t at(uint32_t i, uint32_t t) {
+        return 64 * (t / 2) + 16 * (t & 1) + 32 * (i & 1) + 4 * (i / 2);
+    }
+    static __device__ __forceinline__ uint32_t spread(uint32_t g) { return (g & 3) | (g & 4) << 1; }
+    __device__ __forceinline__ void pairs(uint32_t i, uint32_t *a, uint32_t *b) const {
+        const uint32_t w = i / 2 == 0 ? q.x : i / 2 == 1 ? q.y : i / 2 == 2 ? q.z : q.w;
+        const uint32_t h = i / 2 == 0 ? qh.x : i / 2 == 1 ? qh.y : i / 2 == 2 ? qh.z : qh.w;
+        const uint32_t v = ((w >> (4 * (i & 1))) & 0x0F0F0F0Fu) | (((h >> (r0 + (i & 1))) & 0x01010101u) << 4);
+        *a = as_u32(__hfma2(int_pair(v & 0x001F001Fu, 0.0f), d[i & 1], m[i & 1]));
+        *b = as_u32(__hfma2(int_pair((v >> 8) & 0x001F001Fu, 0.0f), d[i & 1], m[i & 1]));
+    }
+};
+
 // A thread holds inputs 8t to 8t + 7 of each of the 4 runs in its half of the block.
 template <> struct Weights<Q6_K> {
     uint32_t lo[2][2], hi[2];

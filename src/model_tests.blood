@@ -114,9 +114,9 @@ priv fn error_with_type(m: Model, name: str, ty: u8) -> str {
 test "rejects an unsupported tensor type" {
     provide { GpuSys } {
         let m = head_1b()?
-        let e = error_with_type(m, "blk.0.attn_q.weight", 13u8)
-        assert e.contains("unsupported tensor type 13 (Q5_K) in blk.0.attn_q.weight")
-        assert e.contains("want F32, F16, Q4_0, Q4_1, Q8_0, Q4_K, Q6_K, or BF16")
+        let e = error_with_type(m, "blk.0.attn_q.weight", 11u8)
+        assert e.contains("unsupported tensor type 11 (Q3_K) in blk.0.attn_q.weight")
+        assert e.contains("want F32, F16, Q4_0, Q4_1, Q8_0, Q4_K, Q5_K, Q6_K, or BF16")
         assert error_with_type(m, "blk.0.attn_q.weight", 6u8).contains("unsupported tensor type 6 (Q5_0)")
     }
 }
@@ -134,7 +134,7 @@ test "matrix weights take every supported type but not F32" {
     provide { GpuSys } {
         let m = head_1b()?
         // Q4_0 and Q4_K fit inside Q4_1's payload; larger types overlap the next tensor and fail the overlap check, never by type.
-        for ty in [1u8, 2u8, 3u8, 8u8, 12u8, 14u8, 30u8] {
+        for ty in [1u8, 2u8, 3u8, 8u8, 12u8, 13u8, 14u8, 30u8] {
             assert !error_with_type(m, "blk.0.ffn_down.weight", ty).contains("unsupported tensor type")
         }
         assert error_with_type(m, "blk.0.ffn_down.weight", 1u8).contains("overlapping tensor payloads")
@@ -169,13 +169,14 @@ test "rejects a token_embd without an embed kernel" {
         // Q4_1 is smaller than Q6_K, so the header stays valid and the type check answers.
         let e = error_with_type(m, "token_embd.weight", 3u8)
         assert e.contains("token_embd.weight has type 3 (Q4_1)")
-        assert e.contains("want F16, Q4_0, Q8_0, Q4_K, Q6_K, or BF16")
+        assert e.contains("want F16, Q4_0, Q8_0, Q4_K, Q5_K, Q6_K, or BF16")
         // F32 rows are larger than the file, so claim a file long enough to reach the type check.
         let h = m.head.clone()
         h[type_offset(h, "token_embd.weight")] = 0u8
         assert parse_error(h, 4 * m.file_len).contains("token_embd.weight has type 0 (F32)")
         assert error_with_type(m, "token_embd.weight", 2u8) == "none"
         assert error_with_type(m, "token_embd.weight", 12u8) == "none"
+        assert error_with_type(m, "token_embd.weight", 13u8) == "none"
     }
 }
 

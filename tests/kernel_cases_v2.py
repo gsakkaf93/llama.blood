@@ -6,9 +6,9 @@ the largest absolute reference value. A case fails when gate1_run fails, when th
 size, when any input, reference, output, or error is NaN or infinite, or when the relative error is
 above 1e-3. Expect about 1e-6; above 1e-5 points to a bug, so those cases are marked with "HIGH".
 
-  decode:  7 types x 7 widths x rows 1, 8, 16
-  prefill: 7 types x rows 1, 65, 512 x output counts 96, 130, 1024, with the widths taken in turn
-  embed:   6 types, random token IDs plus the first and the last row
+  decode:  8 types x 7 widths x rows 1, 8, 16
+  prefill: 8 types x rows 1, 65, 512 x output counts 96, 130, 1024, with the widths taken in turn
+  embed:   7 types, random token IDs plus the first and the last row
 
 Then the kernels of Qwen3 and Llama 3.1 8B, with the limits of tests/kernel_cases.py: a largest
 absolute error of 1e-3, and exact halves for the KV cache.
@@ -38,7 +38,7 @@ OFFSET = 64  # a nonzero, 32-byte aligned weight offset, like a real file has
 WIDTHS = (1024, 2560, 3840, 4096, 5376, 9728, 12288)
 # ggml type: name, bytes per block, weights per block
 TYPES = {1: ("F16", 2, 1), 2: ("Q4_0", 18, 32), 3: ("Q4_1", 20, 32), 8: ("Q8_0", 34, 32),
-         12: ("Q4_K", 144, 256), 14: ("Q6_K", 210, 256), 30: ("BF16", 2, 1)}
+         12: ("Q4_K", 144, 256), 13: ("Q5_K", 176, 256), 14: ("Q6_K", 210, 256), 30: ("BF16", 2, 1)}
 rng = np.random.default_rng(1)
 
 
@@ -62,7 +62,7 @@ def make_weight(t, n_in, n_out):
             b[:, :2] = halves(n, 0.01)
         if t == 3:
             b[:, 2:4] = halves(n, 0.05)
-        if t == 12:
+        if t in (12, 13):
             b[:, :2], b[:, 2:4] = halves(n, 3e-4), halves(n, 3e-4)
         if t == 14:
             b[:, 208:] = halves(n, 3e-4)
@@ -289,7 +289,7 @@ def main():
         print(f"{'ok  ' if err <= TOL else 'FAIL'} {label} abs_err={err:.2e}")
     print(f"worst rotation, norm, and attention: {top:.2e}")
     total = len(cases) + len(shapes)
-    ok = bad == 0 and len(cases) == 216 and len(shapes) == 53 and len(worst) == 3
+    ok = bad == 0 and len(cases) == 247 and len(shapes) == 53 and len(worst) == 3
     print(f"kernel_cases_v2: {total - bad}/{total} cases:", "PASS" if ok else "FAIL")
     sys.exit(0 if ok else 1)
 

@@ -89,6 +89,25 @@ struct PreQ4_K {
     }
 };
 
+struct PreQ5_K {
+    static void decode(const device uchar *row, uint k, uint part, threadgroup float *ws_col) {
+        const device uchar *b = row + ulong(k / 256) * 176;
+        const uint j = k % 256 / 32, shift = 4 * (j & 1);
+        const device uchar *sc = b + 4;
+        const uint ls = j < 4 ? (sc[j] & 63u) : ((sc[j + 4] & 15u) | ((sc[j - 4] >> 6) << 4));
+        const uint lm = j < 4 ? (sc[j + 4] & 63u) : ((uint(sc[j + 4]) >> 4) | ((sc[j] >> 6) << 4));
+        const float d = pre_half(b) * float(ls), m = pre_half(b + 2) * float(lm);
+        const device uchar *qh = b + 16 + 8 * part;
+        const device uchar *q = b + 48 + 32 * (j / 2) + 8 * part;
+        const uint c0 = ((pre_u32(q) >> shift) & 0x0F0F0F0Fu) | (((pre_u32(qh) >> j) & 0x01010101u) << 4);
+        const uint c1 = ((pre_u32(q + 4) >> shift) & 0x0F0F0F0Fu) | (((pre_u32(qh + 4) >> j) & 0x01010101u) << 4);
+        const float4 v0 = float4(as_type<uchar4>(c0)) * d - m;
+        const float4 v1 = float4(as_type<uchar4>(c1)) * d - m;
+        const uint j0 = 8 * part;
+        for (uint i = 0; i < 4; i++) { ws_col[(j0 + i) * PRE_OS] = v0[i]; ws_col[(j0 + 4 + i) * PRE_OS] = v1[i]; }
+    }
+};
+
 struct PreQ8_0 {
     static void decode(const device uchar *row, uint k, uint part, threadgroup float *ws_col) {
         const device uchar *b = row + ulong(k / 32) * 34;
@@ -195,6 +214,7 @@ kernel void mul_mm_pre(
 MM_PRE("q4_0", PreQ4_0)
 MM_PRE("q4_1", PreQ4_1)
 MM_PRE("q6_K", PreQ6_K)
+MM_PRE("q5_K", PreQ5_K)
 MM_PRE("q4_K", PreQ4_K)
 MM_PRE("q8_0", PreQ8_0)
 MM_PRE("f16", PreF16)

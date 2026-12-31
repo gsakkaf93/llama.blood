@@ -66,7 +66,7 @@ priv fn type_name(t: u32) -> str {
 }
 
 /// Types with matrix product kernels.
-priv fn weight_type_ok(t: u32) -> bool { t == 1 || t == 2 || t == 3 || t == 8 || t == 12 || t == 14 || t == 30 }
+priv fn weight_type_ok(t: u32) -> bool { t == 1 || t == 2 || t == 3 || t == 8 || t == 12 || t == 13 || t == 14 || t == 30 }
 
 /// Norms and `rope_freqs` are read as plain floats.
 priv fn vector_type_ok(t: u32) -> bool { t == 0 }
@@ -74,7 +74,7 @@ priv fn vector_type_ok(t: u32) -> bool { t == 0 }
 priv fn need_weight(index: Map<str, u64>, refs: [TensorRef], name: str, want_in: u32, want_out: u32) -> TensorRef fails { GpuError } {
     let t = need_tensor(index, refs, name)?
     if !weight_type_ok(t.ggml_type) {
-        fail GpuError { message: "unsupported tensor type ${t.ggml_type} (${type_name(t.ggml_type)}) in $name, want F16, Q4_0, Q4_1, Q8_0, Q4_K, Q6_K, or BF16" }
+        fail GpuError { message: "unsupported tensor type ${t.ggml_type} (${type_name(t.ggml_type)}) in $name, want F16, Q4_0, Q4_1, Q8_0, Q4_K, Q5_K, Q6_K, or BF16" }
     }
     if t.n_in != want_in || t.n_out != want_out {
         fail GpuError { message: "unexpected shape [${t.n_in}, ${t.n_out}] for $name, want [$want_in, $want_out]" }
@@ -148,7 +148,7 @@ pub fn parse_meta(head: [u8], file_len: u64) -> Meta fails { GpuError } {
     while it.next(head) is .Some(t) {
         let .Some(name) = t.name.to_str(head) else { fail GpuError { message: "tensor name is not UTF-8" } }
         if !weight_type_ok(t.elem_type) && !vector_type_ok(t.elem_type) {
-            fail GpuError { message: "unsupported tensor type ${t.elem_type} (${type_name(t.elem_type)}) in $name, want F32, F16, Q4_0, Q4_1, Q8_0, Q4_K, Q6_K, or BF16" }
+            fail GpuError { message: "unsupported tensor type ${t.elem_type} (${type_name(t.elem_type)}) in $name, want F32, F16, Q4_0, Q4_1, Q8_0, Q4_K, Q5_K, Q6_K, or BF16" }
         }
         if t.n_dims == 0 || t.n_dims > 4 {
             fail GpuError { message: "unsupported tensor rank ${t.n_dims} in $name" }
@@ -205,7 +205,7 @@ pub fn parse_meta(head: [u8], file_len: u64) -> Meta fails { GpuError } {
     let token_embd = need_tensor(index, refs, "token_embd.weight")?
     // Q4_1 has a matrix product kernel but no embed kernel.
     if !weight_type_ok(token_embd.ggml_type) || token_embd.ggml_type == 3 {
-        fail GpuError { message: "token_embd.weight has type ${token_embd.ggml_type} (${type_name(token_embd.ggml_type)}), want F16, Q4_0, Q8_0, Q4_K, Q6_K, or BF16" }
+        fail GpuError { message: "token_embd.weight has type ${token_embd.ggml_type} (${type_name(token_embd.ggml_type)}), want F16, Q4_0, Q8_0, Q4_K, Q5_K, Q6_K, or BF16" }
     }
     if token_embd.n_in != n_embd || token_embd.n_out == 0 {
         fail GpuError { message: "unexpected shape [${token_embd.n_in}, ${token_embd.n_out}] for token_embd.weight, want [$n_embd, >0]" }

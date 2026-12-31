@@ -16,6 +16,7 @@ static __device__ __forceinline__ void embed(const uint32_t *token, const uint8_
                                                                    float *out, VecParams p, Consts) { embed<Q>(token, w, out, p); }
 EMBED(q4_0, Q4_0)
 EMBED(q4_K, Q4_K)
+EMBED(q5_K, Q5_K)
 EMBED(q6_K, Q6_K)
 EMBED(q8_0, Q8_0)
 extern "C" __global__ __launch_bounds__(256) void embed_f16(const uint32_t *token, const uint8_t *w,

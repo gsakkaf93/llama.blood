@@ -37,6 +37,15 @@ struct EmQ4_K { static float at(device const uchar *r, uint j) {
     const uint q = (b[16 + 32 * (s / 2) + k % 32] >> (4 * (s & 1))) & 15;
     return embed_half(b) * float(ls) * float(q) - embed_half(b + 2) * float(lm);
 } };
+struct EmQ5_K { static float at(device const uchar *r, uint j) {
+    device const uchar *b = r + ulong(j / 256) * 176, *sc = b + 4;
+    const uint k = j % 256, s = k / 32, l = k % 32;
+    const uint ls = s < 4 ? (sc[s] & 63) : ((sc[s + 4] & 15) | ((sc[s - 4] >> 6) << 4));
+    const uint lm = s < 4 ? (sc[s + 4] & 63) : ((sc[s + 4] >> 4) | ((sc[s] >> 6) << 4));
+    const uint lo = (b[48 + 32 * (s / 2) + l] >> (4 * (s & 1))) & 15;
+    const uint hi = ((b[16 + l] >> s) & 1) << 4;
+    return embed_half(b) * float(ls) * float(lo | hi) - embed_half(b + 2) * float(lm);
+} };
 struct EmF16 { static float at(device const uchar *r, uint j) { return embed_half(r + 2 * ulong(j)); } };
 struct EmBF16 { static float at(device const uchar *r, uint j) { return as_type<float>(uint(((device const ushort *)r)[j]) << 16); } };
 template <typename Q>
@@ -51,6 +60,7 @@ kernel void embed(device const uint *token [[buffer(0)]], device const uchar *we
         device const uchar *, device float *, constant VecParams &, uint2);
 EMBED("q4_0", EmQ4_0)
 EMBED("q4_K", EmQ4_K)
+EMBED("q5_K", EmQ5_K)
 EMBED("q8_0", EmQ8_0)
 EMBED("f16", EmF16)
 EMBED("bf16", EmBF16)

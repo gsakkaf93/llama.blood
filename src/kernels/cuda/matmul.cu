@@ -138,6 +138,7 @@ static __device__ __forceinline__ void mul_mm_pre(const uint8_t *w, const float 
 MM_KERNELS(q4_0, Q4_0, 512)
 MM_KERNELS(q4_1, Q4_1, 512)
 MM_KERNELS(q4_K, Q4_K, 256)
+MM_KERNELS(q5_K, Q5_K, 256)
 MM_KERNELS(q6_K, Q6_K, 256)
 MM_KERNELS(q8_0, Q8_0, 256)
 MM_KERNELS(f16, F16, 256)
