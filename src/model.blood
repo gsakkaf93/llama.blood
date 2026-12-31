@@ -19,6 +19,17 @@ pub struct Config {
     pub data_offset: u64
     /// Most tokens the model was trained for, or 0 when the file does not say.
     pub context_length: u32
+    /// YaRN RoPE scaling factor (> 1.0 when `rope.scaling.type == "yarn"`, else 0.0).
+    pub yarn_factor: f32 = 0.0f32
+    /// Original context length before YaRN extension (`rope.scaling.original_context_length`).
+    pub yarn_orig_ctx: u32 = 0
+    /// YaRN fast/slow correction bounds (defaults 32.0 and 1.0, matching llama.cpp).
+    pub yarn_beta_fast: f32 = 32.0f32
+    pub yarn_beta_slow: f32 = 1.0f32
+    /// YaRN extrapolation factor (1.0 when YaRN is active).
+    pub yarn_ext_factor: f32 = 1.0f32
+    /// Effective Q/K magnitude multiplier from YaRN (1.0 when unscaled); attention scales by `yarn_mscale^2`.
+    pub yarn_mscale: f32 = 1.0f32
 }
 
 /// Fails when `prompt` tokens plus `n` new ones do not fit the model's context. A file without a

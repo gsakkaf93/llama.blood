@@ -93,11 +93,12 @@ priv fn need_vector(index: Map<str, u64>, refs: [TensorRef], name: str, want_in:
     t
 }
 
-/// True when the header asks for RoPE scaling, so a missing `rope_freqs.weight` would give wrong
-/// rotations. The Llama 3.1 and 3.2 files we know carry no scaling key, only the tensor. Their mark
+/// True when the header asks for RoPE scaling that needs a `rope_freqs.weight` tensor.
+/// YaRN (`rope.scaling.type == "yarn"`) is computed analytically in `Graph.open` and needs no tensor.
+/// The Llama 3.1 and 3.2 files we know carry no scaling key, only the tensor. Their mark
 /// is a context longer than the 8,192 tokens of Llama 3 at the same frequency base.
 priv fn needs_rope_freqs(head: [u8], arch: str, rope_base: f32) -> bool {
-    if gguf.get_str(head, "$arch.rope.scaling.type") is .Some(t) { return t != "none" }
+    if gguf.get_str(head, "$arch.rope.scaling.type") is .Some(t) { return t != "none" && t != "yarn" }
     for key in ["factor", "attn_factor", "original_context_length", "finetuned"] {
         if gguf.find_kv(head, "$arch.rope.scaling.$key") is .Some(_) { return true }
     }
@@ -239,6 +240,43 @@ pub fn parse_meta(head: [u8], file_len: u64) -> Meta fails { GpuError } {
 
     check_no_overlaps(names, starts, ends)?
 
+    let is_yarn = (gguf.get_str(head, "$arch.rope.scaling.type") ?? "") == "yarn"
+    let yarn_factor: f32 = 0.0f32
+    let yarn_orig_ctx: u32 = 0
+    let yarn_beta_fast: f32 = 32.0f32
+    let yarn_beta_slow: f32 = 1.0f32
+    let yarn_ext_factor: f32 = 1.0f32
+    let yarn_mscale: f32 = 1.0f32
+    if is_yarn {
+        let factor = gguf.get_f32(head, "$arch.rope.scaling.factor") ?? 1.0f32
+        if !(factor > 0.0f32) {
+            fail GpuError { message: "invalid YaRN rope.scaling.factor $factor" }
+        }
+        let orig = gguf.get_u32(head, "$arch.rope.scaling.original_context_length") ?? context
+        if factor > 1.0f32 && orig == 0 {
+            fail GpuError { message: "YaRN RoPE scaling requires $arch.rope.scaling.original_context_length" }
+        }
+        yarn_factor = factor
+        yarn_orig_ctx = orig
+        yarn_beta_fast = gguf.get_f32(head, "$arch.rope.scaling.yarn_beta_fast") ?? (gguf.get_f32(head, "$arch.rope.scaling.beta_fast") ?? 32.0f32)
+        yarn_beta_slow = gguf.get_f32(head, "$arch.rope.scaling.yarn_beta_slow") ?? (gguf.get_f32(head, "$arch.rope.scaling.beta_slow") ?? 1.0f32)
+        if !(yarn_beta_fast > 0.0f32) || !(yarn_beta_slow > 0.0f32) {
+            fail GpuError { message: "invalid YaRN beta parameters ($yarn_beta_fast, $yarn_beta_slow)" }
+        }
+        yarn_ext_factor = gguf.get_f32(head, "$arch.rope.scaling.yarn_ext_factor") ?? 1.0f32
+        let y_af = gguf.get_f32(head, "$arch.rope.scaling.yarn_attn_factor") ?? 1.0f32
+        if gguf.get_f32(head, "$arch.rope.scaling.attn_factor") is .Some(af) {
+            yarn_mscale = af * y_af
+        } else if yarn_ext_factor != 0.0f32 && factor > 1.0f32 {
+            yarn_mscale = (1.0 + 0.1 * std.f64.ln(factor.to_f64())).to_f32() * y_af
+        } else {
+            yarn_mscale = y_af
+        }
+        if !(yarn_mscale > 0.0f32) {
+            fail GpuError { message: "invalid YaRN attention scale factor $yarn_mscale" }
+        }
+    }
+
     // A file that never adds BOS may leave its ID out (some Qwen3 files do). EOS then fills the unused field.
     let eos = need_u32(head, "tokenizer.ggml.eos_token_id")?
     let config = Config {
@@ -256,6 +294,12 @@ pub fn parse_meta(head: [u8], file_len: u64) -> Meta fails { GpuError } {
         norm_eps: need_f32(head, "$arch.attention.layer_norm_rms_epsilon")?,
         data_offset: info.data_offset,
         context_length: context,
+        yarn_factor: yarn_factor,
+        yarn_orig_ctx: yarn_orig_ctx,
+        yarn_beta_fast: yarn_beta_fast,
+        yarn_beta_slow: yarn_beta_slow,
+        yarn_ext_factor: yarn_ext_factor,
+        yarn_mscale: yarn_mscale,
     }
     Meta {
         config: config,

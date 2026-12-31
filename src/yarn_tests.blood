@@ -1,0 +1,136 @@
+/// Unit tests for YaRN RoPE scaling (`rope.scaling.type == "yarn"`) in GGUF loading and `yarn_inv_freq`.
+/// Built on synthetic GGUF headers so they run without model downloads or GPU hardware.
+namespace bcpp
+
+priv struct YGg {
+    kv: Vec<u8>
+    n_kv: u64
+    ti: Vec<u8>
+    n_t: u64
+    data: u64
+}
+
+priv fn y_put_u64(mut b: Vec<u8>, v: u64) {
+    b.push_u32_le((v & 0xFFFFFFFF).to_u32())
+    b.push_u32_le((v >> 32).to_u32())
+}
+
+priv fn y_put_str(mut b: Vec<u8>, s: str) {
+    let raw = std.bytes.of_str(s)
+    y_put_u64(mut b, raw.len())
+    for x in raw { b.push(x) }
+}
+
+priv fn YGg.new() -> YGg { YGg { kv: [], n_kv: 0, ti: [], n_t: 0, data: 0 } }
+priv fn YGg.key(mut g: YGg, key: str, ty: u32) { y_put_str(mut g.kv, key); g.kv.push_u32_le(ty); g.n_kv += 1 }
+priv fn YGg.u32s(mut g: YGg, key: str, v: u32) { g.key(key, 4); g.kv.push_u32_le(v) }
+priv fn YGg.f32s(mut g: YGg, key: str, v: f32) { g.key(key, 6); g.kv.push_u32_le(v.to_bits()) }
+priv fn YGg.flag(mut g: YGg, key: str, v: bool) { g.key(key, 7); g.kv.push(if v { 1u8 } else { 0u8 }) }
+priv fn YGg.text(mut g: YGg, key: str, v: str) { g.key(key, 8); y_put_str(mut g.kv, v) }
+
+priv fn YGg.tensor(mut g: YGg, name: str, ty: u32, dims: [u64]) {
+    y_put_str(mut g.ti, name)
+    g.ti.push_u32_le(dims.len().to_u32())
+    let n: u64 = if ty == 0 { 4 } else { 2 }
+    for d in dims { y_put_u64(mut g.ti, d); n = n * d }
+    g.ti.push_u32_le(ty)
+    y_put_u64(mut g.ti, g.data)
+    g.data += (n + 31) / 32 * 32
+    g.n_t += 1
+}
+
+priv fn YGg.head(g: YGg) -> Vec<u8> {
+    let b: Vec<u8> = [71u8, 71, 85, 70]
+    b.push_u32_le(3)
+    y_put_u64(mut b, g.n_t)
+    y_put_u64(mut b, g.n_kv)
+    for x in g.kv { b.push(x) }
+    for x in g.ti { b.push(x) }
+    while b.len() % 32 != 0 { b.push(0u8) }
+    b
+}
+
+priv fn y_parsed(g: YGg) -> (str, Option<Config>) {
+    let h = g.head()
+    try {
+        let m = parse_meta(h, h.len() + g.data)?
+        ("none", .Some(m.config))
+    } catch { GpuError { message } => (message, .None) }
+}
+
+priv fn yarn_tiny(factor: f32, orig_ctx: u32, explicit_af: f32) -> YGg {
+    let g = YGg.new()
+    g.text("general.architecture", "qwen3")
+    g.u32s("qwen3.block_count", 1)
+    g.u32s("qwen3.embedding_length", 64)
+    g.u32s("qwen3.feed_forward_length", 128)
+    g.u32s("qwen3.attention.head_count", 4)
+    g.u32s("qwen3.attention.head_count_kv", 2)
+    g.u32s("qwen3.attention.key_length", 64)
+    g.f32s("qwen3.rope.freq_base", 1000000.0f32)
+    g.f32s("qwen3.attention.layer_norm_rms_epsilon", 0.000001f32)
+    g.text("qwen3.rope.scaling.type", "yarn")
+    g.f32s("qwen3.rope.scaling.factor", factor)
+    if orig_ctx > 0 { g.u32s("qwen3.rope.scaling.original_context_length", orig_ctx) }
+    if explicit_af > 0.0f32 { g.f32s("qwen3.rope.scaling.attn_factor", explicit_af) }
+    g.f32s("qwen3.rope.scaling.yarn_beta_fast", 128.0f32)
+    g.f32s("qwen3.rope.scaling.yarn_beta_slow", 4.0f32)
+    g.u32s("tokenizer.ggml.eos_token_id", 7)
+    g.flag("tokenizer.ggml.add_bos_token", false)
+    g.tensor("token_embd.weight", 1, [64u64, 300])
+    g.tensor("output_norm.weight", 0, [64u64])
+    g.tensor("blk.0.attn_norm.weight", 0, [64u64])
+    g.tensor("blk.0.attn_q_norm.weight", 0, [64u64])
+    g.tensor("blk.0.attn_k_norm.weight", 0, [64u64])
+    g.tensor("blk.0.attn_q.weight", 1, [64u64, 256])
+    g.tensor("blk.0.attn_k.weight", 1, [64u64, 128])
+    g.tensor("blk.0.attn_v.weight", 1, [64u64, 128])
+    g.tensor("blk.0.attn_output.weight", 1, [256u64, 64])
+    g.tensor("blk.0.ffn_norm.weight", 0, [64u64])
+    g.tensor("blk.0.ffn_gate.weight", 1, [64u64, 128])
+    g.tensor("blk.0.ffn_up.weight", 1, [64u64, 128])
+    g.tensor("blk.0.ffn_down.weight", 1, [128u64, 64])
+    g
+}
+
+priv fn approx(a: f64, b: f64, tol: f64) -> bool {
+    let d = a - b
+    (if d < 0.0 { -d } else { d }) <= tol
+}
+
+test "YaRN RoPE opens without rope_freqs.weight and computes mscale with or without explicit attn_factor" {
+    let (e1, c1_opt) = y_parsed(yarn_tiny(16.0f32, 8192, 0.0f32))
+    assert e1 == "none"
+    let .Some(c1) = c1_opt else { assert false; return }
+    assert c1.yarn_factor == 16.0f32 && c1.yarn_orig_ctx == 8192
+    assert c1.yarn_beta_fast == 128.0f32 && c1.yarn_beta_slow == 4.0f32
+    // 1.0 + 0.1 * ln(16.0) = 1.2772588722...
+    assert approx(c1.yarn_mscale.to_f64(), 1.27725887, 0.00001)
+
+    let (e2, c2_opt) = y_parsed(yarn_tiny(16.0f32, 8192, 1.35f32))
+    assert e2 == "none"
+    let .Some(c2) = c2_opt else { assert false; return }
+    assert approx(c2.yarn_mscale.to_f64(), 1.35, 0.00001)
+}
+
+test "YaRN RoPE rejects invalid factor or missing original_context_length" {
+    assert y_parsed(yarn_tiny(0.0f32, 8192, 0.0f32)).0.contains("invalid YaRN rope.scaling.factor")
+    assert y_parsed(yarn_tiny(16.0f32, 0, 0.0f32)).0.contains("requires qwen3.rope.scaling.original_context_length")
+}
+
+test "yarn_inv_freq matches ggml_rope_yarn_corr_dims at high, mid, and low frequencies" {
+    // Jais-3-0.9B parameters: D=64, base=1e6, factor=16, orig_ctx=8192, beta_fast=128, beta_slow=4
+    // start = floor(64 * ln(8192 / (128 * 2*pi)) / (2 * ln(1e6))) = floor(5.377...) = 5
+    // end   = ceil(64 * ln(8192 / (4 * 2*pi)) / (2 * ln(1e6)))   = ceil(13.409...) = 14
+    let (e, c_opt) = y_parsed(yarn_tiny(16.0f32, 8192, 0.0f32))
+    assert e == "none"
+    let .Some(c) = c_opt else { assert false; return }
+    // i <= 5: ramp_mix = 1.0 -> full extrapolation (1.0 * base_inv)
+    assert approx(yarn_inv_freq(c, 0, 1.0), 1.0, 0.0000001)
+    assert approx(yarn_inv_freq(c, 5, 1.0), 1.0, 0.0000001)
+    // i >= 14: ramp_mix = 0.0 -> full interpolation (base_inv / 16)
+    assert approx(yarn_inv_freq(c, 14, 1.0), 1.0 / 16.0, 0.0000001)
+    assert approx(yarn_inv_freq(c, 31, 1.0), 1.0 / 16.0, 0.0000001)
+    // Midpoint i = 9: y = (9 - 5) / (14 - 5) = 4/9 -> ramp_mix = 5/9 -> 1/16 * 4/9 + 5/9 = 84/144 = 7/12
+    assert approx(yarn_inv_freq(c, 9, 1.0), 7.0 / 12.0, 0.0000001)
+}

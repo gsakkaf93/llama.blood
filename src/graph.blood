@@ -97,6 +97,26 @@ priv fn bytes_f32(b: [u8]) -> Vec<f32> {
     out
 }
 
+/// YaRN frequency scaling for pair index `i` (0 .. head_dim/2), matching ggml `rope_yarn` + `ggml_rope_yarn_corr_dims`.
+/// Returns `base_inv` unchanged when `c.yarn_factor <= 1.0`.
+pub fn yarn_inv_freq(c: Config, i: u64, base_inv: f64) -> f64 {
+    if c.yarn_factor <= 1.0f32 || c.yarn_orig_ctx == 0 { return base_inv }
+    let pi = 3.14159265358979323846
+    let n_dims = c.head_dim.to_f64()
+    let orig = c.yarn_orig_ctx.to_f64()
+    let ln_base = std.f64.ln(c.rope_base.to_f64())
+    let start = std.f64.floor(n_dims * std.f64.ln(orig / (c.yarn_beta_fast.to_f64() * 2.0 * pi)) / (2.0 * ln_base))
+    let end = std.f64.ceil(n_dims * std.f64.ln(orig / (c.yarn_beta_slow.to_f64() * 2.0 * pi)) / (2.0 * ln_base))
+    let low = if start > 0.0 { start } else { 0.0 }
+    let high = if end < n_dims - 1.0 { end } else { n_dims - 1.0 }
+    let span = if high - low > 0.001 { high - low } else { 0.001 }
+    let y = (i.to_f64() - low) / span
+    let clamped = if y < 0.0 { 0.0 } else if y > 1.0 { 1.0 } else { y }
+    let ramp_mix = (1.0 - clamped) * c.yarn_ext_factor.to_f64()
+    let freq_scale = 1.0 / c.yarn_factor.to_f64()
+    base_inv * (freq_scale * (1.0 - ramp_mix) + ramp_mix)
+}
+
 pub fn Graph.open(g: Gpu, m: Model, max_prefix: u32, max_tail: u32, max_agents: u32) -> Graph needs { GpuSys } fails { GpuError } {
     let c = m.config
     if max_agents == 0 || max_agents > 16 { fail GpuError { message: "max_agents must be 1 to 16, got $max_agents" } }
@@ -118,7 +138,7 @@ pub fn Graph.open(g: Gpu, m: Model, max_prefix: u32, max_tail: u32, max_agents: 
     for i in 0u64..half {
         let step = (2 * i).to_f64() / c.head_dim.to_f64()
         let f = if scaled { std.f32.from_bits(std.bytes.load_u32_le(rf, i * 4)).to_f64() } else { 1.0 }
-        let val = std.f64.exp(-step * ln_base) / f
+        let val = yarn_inv_freq(c, i, std.f64.exp(-step * ln_base) / f)
         inv.push_u32_le(val.to_f32().to_bits())
     }
     let inv_freq = g.buffer(half * 4)?
@@ -265,7 +285,7 @@ priv fn Graph.enc_prefill(gr: Graph, e: Enc, n: u32, pos0: u32, from: u64, to: u
     let layer_bytes = 2 * c.kv_heads.to_u64() * gr.cap_p.to_u64() * c.head_dim.to_u64()
     let a = AttnParams {
         prefix_len: pos0 + n, prefix_cap: gr.cap_p, tail_cap: 0, agent_stride: 0,
-        n_prefix_parts: 0, n_parts: 0, scale: 1.0f32 / std.f32.sqrt(c.head_dim.to_f32()), pos0: pos0,
+        n_prefix_parts: 0, n_parts: 0, scale: (c.yarn_mscale * c.yarn_mscale) / std.f32.sqrt(c.head_dim.to_f32()), pos0: pos0,
     }
     if from == 0 {
         gr.ops.enc_embed(e, gr.w, gr.token_embd, at(gr.tokens, 0), at(gr.x, 0), n)?
@@ -509,7 +529,7 @@ priv fn Graph.enc_decode(gr: Graph, e: Enc, from: u64, to: u64, head: bool) need
         prefix_len: gr.prefix_len, prefix_cap: gr.cap_p, tail_cap: gr.cap_t,
         agent_stride: c.layers * c.kv_heads * gr.cap_t * c.head_dim,
         n_prefix_parts: parts, n_parts: parts + 1,
-        scale: 1.0f32 / std.f32.sqrt(c.head_dim.to_f32()), pos0: 0,
+        scale: (c.yarn_mscale * c.yarn_mscale) / std.f32.sqrt(c.head_dim.to_f32()), pos0: 0,
     }
     if from == 0 {
         gr.ops.enc_embed(e, gr.w, gr.token_embd, at(gr.tokens, 0), at(gr.x, 0), n)?
